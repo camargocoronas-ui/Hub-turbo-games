@@ -19,16 +19,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)"
-          if [ -z "$ZIP_FILE" ]; then
-            echo "ERRO: nenhum arquivo ZIP encontrado na raiz do repositório."
+          COUNT="$(find . -maxdepth 1 -type f -name '*.zip' | wc -l)"
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::error::Nenhum ZIP na raiz do repositório."
             exit 1
           fi
+          if [ "$COUNT" -gt 1 ]; then
+            echo "::error::Há $COUNT ZIPs na raiz. Deixe só o ZIP do código e apague os outros."
+            find . -maxdepth 1 -type f -name '*.zip'
+            exit 1
+          fi
+          ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' -print -quit)"
+          echo "Usando ZIP: $ZIP_FILE"
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
           SETTINGS_FILE="$(find extracted -type f \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) -print -quit)"
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "ERRO: o ZIP não contém settings.gradle ou settings.gradle.kts."
+            echo "::error::O ZIP não contém settings.gradle ou settings.gradle.kts."
             exit 1
           fi
           echo "PROJECT_DIR=$(dirname "$SETTINGS_FILE")" >> "$GITHUB_ENV"
@@ -45,12 +52,12 @@ jobs:
           set -euo pipefail
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           if [ -z "$SDK" ]; then
-            echo "ERRO: Android SDK não está configurado no runner."
+            echo "::error::Android SDK não está configurado no runner."
             exit 1
           fi
           SDKMANAGER="$(find "$SDK/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort | tail -n 1)"
           if [ -z "$SDKMANAGER" ]; then
-            echo "ERRO: sdkmanager não foi encontrado."
+            echo "::error::sdkmanager não foi encontrado."
             exit 1
           fi
           yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null || true
@@ -66,7 +73,19 @@ jobs:
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
-          gradle --no-daemon --stacktrace :app:assembleDebug
+          gradle --no-daemon --console=plain :app:assembleDebug 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Mostrar erros do build
+        if: failure()
+        shell: bash
+        run: |
+          F="$GITHUB_WORKSPACE/build.log"
+          [ -f "$F" ] || exit 0
+          echo "===== ERROS (linhas com e:) ====="
+          grep -E '^e: ' "$F" | head -30 || true
+          echo "===== O QUE DEU ERRADO ====="
+          grep -E -A8 'What went wrong' "$F" | head -40 || true
+          grep -E '^e: ' "$F" | head -10 | while read -r L; do echo "::error::$L"; done
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
